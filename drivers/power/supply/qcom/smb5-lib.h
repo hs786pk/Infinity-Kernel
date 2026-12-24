@@ -44,6 +44,7 @@ enum print_reason {
 
 #define DEFAULT_VOTER			"DEFAULT_VOTER"
 #define USER_VOTER			"USER_VOTER"
+#define FULL_CUTOFF_VOTER		"FULL_CUTOFF_VOTER"
 #define PD_VOTER			"PD_VOTER"
 #define DCP_VOTER			"DCP_VOTER"
 #if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
@@ -1128,6 +1129,7 @@ struct smb_charger {
 	bool			slowly_charging;
 	bool			already_start_step_charge_work;
 	bool			bq_input_suspend;
+	bool			full_cutoff_active;
 
 	bool			hvdcp_recheck_status;
 

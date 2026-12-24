@@ -13,6 +13,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/moduleparam.h>
 #include <linux/regmap.h>
 #include <linux/delay.h>
 #include <linux/power_supply.h>
@@ -3306,7 +3307,7 @@ int smblib_set_prop_battery_slowly_charging(struct smb_charger *chg,
 int smblib_get_prop_battery_bq_input_suspend(struct smb_charger *chg,
 					union power_supply_propval *val)
 {
-	val->intval = chg->bq_input_suspend;
+	val->intval = chg->bq_input_suspend || chg->full_cutoff_active;
 	return 0;
 }
 
@@ -7700,6 +7701,7 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
 	smblib_set_opt_switcher_freq(chg, vbus_rising ? chg->chg_freq.freq_5V :
 						chg->chg_freq.freq_removal);
+	schedule_work(&chg->bms_update_work);
 
 	if (vbus_rising) {
 #ifdef CONFIG_MACH_XIAOMI_SM8150
@@ -10661,12 +10663,53 @@ out:
 	vote(chg->awake_votable, OTG_DELAY_VOTER, false, 0);
 }
 
+/*
+ * Stop charging the battery at 100% and allow it again at 98%. The input
+ * stays enabled, so the system keeps running from the charger.
+ */
+#define FULL_CUTOFF_SOC		100
+#define FULL_CUTOFF_RESUME_SOC	98
+
+static bool full_cutoff = true;
+module_param(full_cutoff, bool, 0644);
+
+static void smblib_check_full_cutoff(struct smb_charger *chg)
+{
+	union power_supply_propval soc = {0, };
+	union power_supply_propval usb = {0, };
+	union power_supply_propval dc = {0, };
+	bool active = chg->full_cutoff_active;
+
+	if (smblib_get_prop_usb_present(chg, &usb) < 0)
+		usb.intval = 0;
+	if (smblib_get_prop_dc_present(chg, &dc) < 0)
+		dc.intval = 0;
+
+	if (!full_cutoff || (!usb.intval && !dc.intval)) {
+		active = false;
+	} else if (smblib_get_prop_batt_capacity(chg, &soc) >= 0) {
+		if (soc.intval >= FULL_CUTOFF_SOC)
+			active = true;
+		else if (soc.intval <= FULL_CUTOFF_RESUME_SOC)
+			active = false;
+	}
+
+	if (active == chg->full_cutoff_active)
+		return;
+
+	/* also makes the charge pump managers stop, see bq_input_suspend */
+	chg->full_cutoff_active = active;
+	vote(chg->chg_disable_votable, FULL_CUTOFF_VOTER, active, 0);
+	pr_info("full cutoff %s\n", active ? "engaged" : "released");
+}
+
 static void bms_update_work(struct work_struct *work)
 {
 	struct smb_charger *chg = container_of(work, struct smb_charger,
 						bms_update_work);
 
 	smblib_suspend_on_debug_battery(chg);
+	smblib_check_full_cutoff(chg);
 
 	if (chg->batt_psy)
 		power_supply_changed(chg->batt_psy);
