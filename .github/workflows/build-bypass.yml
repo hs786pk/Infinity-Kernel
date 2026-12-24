@@ -1,6 +1,7 @@
-name: Build vayu kernel (bypass charging)
+name: Build vayu kernel (cutoff + bypass, Pakistan time)
 
-# Same steps as the tuned build workflow, preset for the 15.0-bypass-charging branch.
+# Same steps as the tuned build workflow, preset for the 15.0-bypass-charging branch
+# (full-charge cutoff and bypass charging). The kernel build time is in PKT.
 on:
   workflow_dispatch:
     inputs:
@@ -12,13 +13,13 @@ on:
       kernel_name:
         description: "Name shown in the zip / recovery"
         type: string
-        default: "Infinity Kernel Bypass"
+        default: "Infinity Kernel"
       kernel_string:
         description: "Suffix of the kernel version shown in Settings/uname -r (letters, digits, . _ - only)"
         type: string
-        default: "-Infinity-Bypass"
+        default: "-InfinityKernel"
       branch:
-        description: "Branch to build (must include bypass charging)"
+        description: "Branch to build (must include both charging features)"
         type: string
         default: "15.0-bypass-charging"
       toolchain:
@@ -44,6 +45,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
+      TZ: Asia/Karachi # kernel build date and zip name in Pakistan time
       WF_ANDROID: ${{ inputs.android }}
       WF_KERNEL_NAME: ${{ inputs.kernel_name }}
       WF_BRANCH: ${{ inputs.branch }}
@@ -103,6 +105,7 @@ jobs:
           ls -l drivers/kernelsu
           [ -f include/linux/susfs.h ] || { echo "::error::This branch has no SUSFS. Run the Prepare workflow first and build its output branch."; exit 1; }
           grep -m1 SUSFS_VERSION include/linux/susfs.h
+          grep -q 'smblib_check_full_cutoff' drivers/power/supply/qcom/smb5-lib.c || { echo "::error::This branch does not include the full-charge cutoff. Check the branch input."; exit 1; }
           grep -q 'bypass_charging' drivers/power/supply/qcom/smb5-lib.c || { echo "::error::This branch does not include bypass charging. Check the branch input."; exit 1; }
 
       - name: Apply Infinity tuning (build-time only, nothing is committed)
@@ -256,6 +259,7 @@ jobs:
           fi
           make -j"$JOBS" $WF_COMMON dtbo.img > "$GITHUB_WORKSPACE/build_dtbo.log" 2>&1 || echo "::warning::dtbo.img was not built; the zip will keep the current dtbo"
           ls -lh out/arch/arm64/boot/
+          grep UTS_VERSION out/include/generated/compile.h
 
       - name: Package AnyKernel3 zip
         run: |
