@@ -1063,7 +1063,8 @@ void cp_statemachine(unsigned int port)
 			pr_info("capacity(%d) too high or vbat_volt(%d) too low.\n",
 				pm_state.capacity, pm_state.bq2597x.vbat_volt);
 		}
-		if (!pm_state.sw_near_cv && !recovery) {
+		if (!pm_state.sw_near_cv && !recovery &&
+		    !pm_state.is_temp_out_fc2_range) {
 			if (pm_state.bq2597x.vbat_volt >
 			    sys_config.min_vbat_start_flash2) {
 				pr_info("battery volt: %d is ok, proceeding to flash charging...\n",

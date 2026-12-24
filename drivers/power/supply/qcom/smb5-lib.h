@@ -1130,6 +1130,7 @@ struct smb_charger {
 	bool			already_start_step_charge_work;
 	bool			bq_input_suspend;
 	bool			full_cutoff_active;
+	bool			full_cutoff_reached;
 
 	bool			hvdcp_recheck_status;
 

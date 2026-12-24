@@ -10670,29 +10670,58 @@ out:
 #define FULL_CUTOFF_SOC		100
 #define FULL_CUTOFF_RESUME_SOC	98
 
+/*
+ * bypass_charging holds the battery at any level while a charger is
+ * connected. Both switches apply as soon as they are written.
+ */
+static struct smb_charger *cutoff_chg;
+
+static int cutoff_param_set(const char *val, const struct kernel_param *kp)
+{
+	int rc = param_set_bool(val, kp);
+
+	if (!rc && cutoff_chg)
+		schedule_work(&cutoff_chg->bms_update_work);
+
+	return rc;
+}
+
+static const struct kernel_param_ops cutoff_param_ops = {
+	.flags = KERNEL_PARAM_OPS_FL_NOARG,
+	.set = cutoff_param_set,
+	.get = param_get_bool,
+};
+
 static bool full_cutoff = true;
-module_param(full_cutoff, bool, 0644);
+module_param_cb(full_cutoff, &cutoff_param_ops, &full_cutoff, 0644);
+
+static bool bypass_charging;
+module_param_cb(bypass_charging, &cutoff_param_ops, &bypass_charging, 0644);
 
 static void smblib_check_full_cutoff(struct smb_charger *chg)
 {
 	union power_supply_propval soc = {0, };
 	union power_supply_propval usb = {0, };
 	union power_supply_propval dc = {0, };
-	bool active = chg->full_cutoff_active;
+	bool present, active;
 
 	if (smblib_get_prop_usb_present(chg, &usb) < 0)
 		usb.intval = 0;
 	if (smblib_get_prop_dc_present(chg, &dc) < 0)
 		dc.intval = 0;
+	present = usb.intval || dc.intval;
 
-	if (!full_cutoff || (!usb.intval && !dc.intval)) {
-		active = false;
+	if (!present) {
+		chg->full_cutoff_reached = false;
 	} else if (smblib_get_prop_batt_capacity(chg, &soc) >= 0) {
 		if (soc.intval >= FULL_CUTOFF_SOC)
-			active = true;
+			chg->full_cutoff_reached = true;
 		else if (soc.intval <= FULL_CUTOFF_RESUME_SOC)
-			active = false;
+			chg->full_cutoff_reached = false;
 	}
+
+	active = present && (bypass_charging ||
+			     (full_cutoff && chg->full_cutoff_reached));
 
 	if (active == chg->full_cutoff_active)
 		return;
@@ -10700,7 +10729,7 @@ static void smblib_check_full_cutoff(struct smb_charger *chg)
 	/* also makes the charge pump managers stop, see bq_input_suspend */
 	chg->full_cutoff_active = active;
 	vote(chg->chg_disable_votable, FULL_CUTOFF_VOTER, active, 0);
-	pr_info("full cutoff %s\n", active ? "engaged" : "released");
+	pr_info("battery charging %s\n", active ? "held" : "resumed");
 }
 
 static void bms_update_work(struct work_struct *work)
@@ -11710,6 +11739,7 @@ int smblib_init(struct smb_charger *chg)
 	spin_lock_init(&chg->typec_pr_lock);
 	mutex_init(&chg->dcin_aicl_lock);
 	INIT_WORK(&chg->bms_update_work, bms_update_work);
+	cutoff_chg = chg;
 	INIT_WORK(&chg->pl_update_work, pl_update_work);
 	INIT_WORK(&chg->jeita_update_work, jeita_update_work);
 	INIT_WORK(&chg->dcin_aicl_work, dcin_aicl_work);
@@ -11907,6 +11937,8 @@ int smblib_init(struct smb_charger *chg)
 
 int smblib_deinit(struct smb_charger *chg)
 {
+	cutoff_chg = NULL;
+
 	switch (chg->mode) {
 	case PARALLEL_MASTER:
 		if (chg->uusb_moisture_protection_enabled) {
