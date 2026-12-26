@@ -1,0 +1,103 @@
+name: Inspect ROM zip
+
+# Read-only: unpacks a ROM zip and writes a report. Nothing is modified or flashed.
+on:
+  workflow_dispatch:
+    inputs:
+      rom_url:
+        description: "Direct download link of the ROM zip you are running"
+        required: true
+
+permissions: {}
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq brotli erofs-utils e2fsprogs liblzma-dev unzip
+
+      - name: Download ROM
+        env:
+          ROM_URL: ${{ inputs.rom_url }}
+        run: |
+          mkdir -p work && cd work
+          curl -fL --retry 3 -o rom.zip -- "$ROM_URL"
+          ls -l rom.zip
+          unzip -tq rom.zip || { echo "Yeh zip file nahi hai. Direct download link dein."; exit 1; }
+
+      - name: Unpack partitions
+        run: |
+          cd work
+          unzip -l rom.zip > zip-list.txt
+          unzip -oq rom.zip -d zip
+          mkdir -p img
+          if [ -f zip/payload.bin ]; then
+            go install github.com/ssut/payload-dumper-go@latest
+            "$(go env GOPATH)/bin/payload-dumper-go" -o img zip/payload.bin
+          fi
+          cat > sdat2img.py <<'PY'
+          import sys
+          listing, data, out = sys.argv[1:4]
+          lines = open(listing).read().split('\n')
+          version = int(lines[0])
+          end = 0
+          with open(data, 'rb') as src, open(out, 'wb') as dst:
+              for line in lines[4 if version >= 2 else 2:]:
+                  if not line:
+                      continue
+                  cmd, ranges = line.split(' ')[:2]
+                  nums = [int(x) for x in ranges.split(',')][1:]
+                  end = max(end, max(nums))
+                  if cmd != 'new':
+                      continue
+                  for start, stop in zip(nums[::2], nums[1::2]):
+                      dst.seek(start * 4096)
+                      for _ in range(stop - start):
+                          dst.write(src.read(4096))
+              dst.truncate(end * 4096)
+          PY
+          for list in zip/*.transfer.list; do
+            [ -f "$list" ] || continue
+            p=$(basename "$list" .transfer.list)
+            if [ -f "zip/$p.new.dat.br" ]; then brotli -d "zip/$p.new.dat.br" -o "zip/$p.new.dat"; rm "zip/$p.new.dat.br"; fi
+            python3 -I sdat2img.py "$list" "zip/$p.new.dat" "img/$p.img"
+            rm "zip/$p.new.dat"
+          done
+          ls -l img
+
+      - name: Write report
+        run: |
+          cd work
+          R=$PWD/rom-report.txt
+          {
+            echo "== ZIP"; cat zip-list.txt
+            for f in zip/dynamic_partitions_op_list zip/META-INF/com/google/android/updater-script; do
+              [ -f "$f" ] && { echo "== $f"; cat "$f"; }
+            done
+            for img in img/*.img zip/*.img; do
+              [ -f "$img" ] || continue
+              p=$(basename "$img" .img)
+              case $p in system|system_ext|vendor|product|odm) ;; *) echo "== $p: $(stat -c %s "$img") bytes"; continue ;; esac
+              erofs=$(dd if="$img" bs=1 skip=1024 count=4 status=none | od -An -tx1 | tr -d ' ')
+              echo "== $p: $(stat -c %s "$img") bytes, $([ "$erofs" = e2e1f5e0 ] && echo erofs || echo ext4)"
+              [ "$erofs" = e2e1f5e0 ] || dumpe2fs -h "$img" 2>/dev/null | grep -E 'Block count|Free blocks|Block size|features'
+              mkdir -p "mnt/$p"
+              sudo mount -o loop,ro "$img" "mnt/$p" || { echo "mount failed"; continue; }
+              echo "-- build.prop"
+              sudo find "mnt/$p" -maxdepth 4 -name build.prop -exec grep -hE '^ro\.(.*build\.type|.*build\.version\.(sdk|incremental)|infinity\.|product\.(.*\.)?device)' {} +
+              echo "-- selinux"
+              sudo find "mnt/$p" -path '*selinux*' -type f -printf '%P %s\n'
+              echo "-- init"
+              sudo find "mnt/$p" -maxdepth 4 -type d -path '*etc/init' -printf '%P\n'
+              sudo umount "mnt/$p"
+            done
+          } > "$R" 2>&1
+          cat "$R"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rom-report
+          path: work/rom-report.txt
