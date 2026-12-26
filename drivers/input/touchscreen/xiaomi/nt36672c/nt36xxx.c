@@ -1429,6 +1429,69 @@ exit_nvt_dump_fw_history:
 }
 
 #define POINT_DATA_LEN 65
+
+/*
+ * Anti-mistouch for gaming, off by default. A new touch in an edge strip or
+ * corner is held back until it moves like a swipe; a contact reporting a
+ * large size is dropped until lifted. Coordinates are portrait panel ones:
+ * in landscape the held sides of the phone are the panel's top and bottom.
+ */
+static bool am_enable;
+module_param(am_enable, bool, 0644);
+static uint am_edge_x;		/* panel left/right strip, px */
+module_param(am_edge_x, uint, 0644);
+static uint am_edge_y;		/* panel top/bottom strip, px */
+module_param(am_edge_y, uint, 0644);
+static uint am_corner;		/* corner square side, px */
+module_param(am_corner, uint, 0644);
+static uint am_swipe = 60;	/* movement that releases a held touch, px */
+module_param(am_swipe, uint, 0644);
+static uint am_palm;		/* contact size treated as palm, 0 = off */
+module_param(am_palm, uint, 0644);
+static bool am_log;		/* print position and size of new touches */
+module_param(am_log, bool, 0644);
+
+enum { AM_NEW, AM_PASS, AM_HELD, AM_PALM };
+static struct {
+	u8 state;
+	u16 x, y;
+} am_slot[TOUCH_MAX_FINGER_NUM];
+
+static bool am_in_zone(u32 x, u32 y)
+{
+	u32 dx = min_t(u32, x, ts->abs_x_max - x);
+	u32 dy = min_t(u32, y, ts->abs_y_max - y);
+
+	return dx < am_edge_x || dy < am_edge_y ||
+	       (dx < am_corner && dy < am_corner);
+}
+
+/* true: do not report this contact */
+static bool am_filter(u32 id, u32 x, u32 y, u32 w)
+{
+	if (am_log && am_slot[id].state == AM_NEW)
+		pr_info("am: new touch x=%u y=%u size=%u\n", x, y, w);
+
+	if (!am_enable) {
+		am_slot[id].state = AM_PASS;
+		return false;
+	}
+
+	if (am_palm && w >= am_palm)
+		am_slot[id].state = AM_PALM;
+
+	if (am_slot[id].state == AM_NEW) {
+		am_slot[id].x = x;
+		am_slot[id].y = y;
+		am_slot[id].state = am_in_zone(x, y) ? AM_HELD : AM_PASS;
+	} else if (am_slot[id].state == AM_HELD &&
+		   (abs((int)x - am_slot[id].x) >= am_swipe ||
+		    abs((int)y - am_slot[id].y) >= am_swipe)) {
+		am_slot[id].state = AM_PASS;
+	}
+
+	return am_slot[id].state != AM_PASS;
+}
 /*******************************************************
 Description:
 	Novatek touchscreen work function.
@@ -1451,6 +1514,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 #endif /* MT_PROTOCOL_B */
 	int32_t i = 0;
 	int32_t finger_cnt = 0;
+	unsigned long am_seen = 0;
 
 #if WAKEUP_GESTURE
 	if (bTouchIsAwake == 0) {
@@ -1562,6 +1626,10 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			if (input_p == 0)
 				input_p = 1;
 
+			__set_bit(input_id - 1, &am_seen);
+			if (am_filter(input_id - 1, input_x, input_y, input_w))
+				continue;
+
 #if MT_PROTOCOL_B
 			press_id[input_id - 1] = 1;
 			input_mt_slot(ts->input_dev, input_id - 1);
@@ -1591,6 +1659,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			finger_cnt++;
 		}
 	}
+
+	/* a lifted finger starts fresh next time */
+	for (i = 0; i < TOUCH_MAX_FINGER_NUM; i++)
+		if (!test_bit(i, &am_seen))
+			am_slot[i].state = AM_NEW;
 
 #if MT_PROTOCOL_B
 	for (i = 0; i < ts->max_touch_num; i++) {
