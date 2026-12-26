@@ -493,6 +493,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Infinity-X-PubgBoost
-          path: work/Infinity-X-2.9-vayu-PubgBoost.zip
+          name: Infinity-X
+          path: work/Infinity-X-2.9-vayu.zip
           compression-level: 0
