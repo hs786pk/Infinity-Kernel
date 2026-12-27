@@ -66,7 +66,7 @@ jobs:
             [ -n "$run" ] || { echo "Pehle build-anti-mistouch workflow chalayein."; exit 1; }
             gh run download "$run" -R "$GITHUB_REPOSITORY" -D dl || { echo "Kernel artifact nahi mila (14 din baad hat jata hai). Kernel dobara build karein."; exit 1; }
           fi
-          zipfile=$(find dl -name '*vayu*.zip' | head -1)
+          zipfile=$(find dl -type f -name '*vayu*.zip' | head -1)
           [ -n "$zipfile" ] || { echo "Kernel zip nahi mili"; exit 1; }
           unzip -oq "$zipfile" -d kernel
           for s in nt36xxx.am_enable smb5_lib.bypass_charging; do
@@ -150,7 +150,7 @@ jobs:
           cd work
           mkdir -p payload
           base64 -d <<'B64' | tar -xz -C payload
-          H4sIADXcMGsC/+y7B1hTTbcoHEBAqQKKdEKTIr33Kr1KkS4lBIiUhCQ06YhiA6SJAoIoiFhoAkoR
+          H4sIAFrdMGsC/+y7B1hTTbcoHEBAqQKKdEKTIr33Kr1KkS4lBIiUhCQ06YhiA6SJAoIoiFhoAkoR
           glgBpUtVQOkgSK/Kv3eICr7v951z/+fcc597z7t1m8yaNWtmVl+TUVRMVEzdzCVID+7iBkdD/rc8
           4jvPv/oUF5eS/v0dhEuIS0pIQqBBkP+Gxx+DdUED00P+Zz6S8lAfLMIHriIhpyAvqSAlK6sgKi0u
           Ky4jLUUB+ef5f/5B+bt6uCKRGKwoxvN/1xygUctKS/8L+5eQE5eVg0jISElIyUlLS0rLAPYvKSEn
